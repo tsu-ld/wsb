@@ -8,8 +8,15 @@ import type { SessionHttpResponse, SessionRetry } from '@opencode/plugin/promise
 
 export type Fetch = (input: string, init: RequestInit) => Promise<Response>
 
+export type ResponseReading =
+  | Reading
+  | Readonly<{
+      kind: 'deferred'
+      read: (error: SessionRetry['error'], now: number) => Promise<Reading>
+    }>
+
 export type Source = Readonly<{
-  atResponse?: (event: SessionHttpResponse, now: number) => Promise<Reading>
+  atResponse?: (event: SessionHttpResponse, now: number) => Promise<ResponseReading>
   atError: (
     event: SessionRetry,
     earlier: Reading | undefined,

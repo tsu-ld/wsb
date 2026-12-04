@@ -20,7 +20,18 @@ async function eventually(read, description, timeout = 15_000) {
   throw new Error(`Timed out: ${description}`)
 }
 
-const cases = ['go', 'claude', 'claude-agent', 'codex', 'restart', 'cancel', 'manual', 'install']
+const cases = [
+  'go',
+  'claude',
+  'claude-agent',
+  'claude-stream',
+  'claude-sdk',
+  'codex',
+  'restart',
+  'cancel',
+  'manual',
+  'install',
+]
 const selected = process.argv[2] ? [process.argv[2]] : cases
 assert.ok(selected.every((item) => cases.includes(item)))
 
@@ -29,8 +40,11 @@ for (const scenario of selected) {
   const config = join(root, 'config', 'opencode')
   await mkdir(config, { recursive: true })
   const sessionID = `ses_test${randomUUID().replaceAll('-', '')}`
+  const claudeStream = scenario === 'claude-stream' || scenario === 'claude-sdk'
+  const sdkOnly = scenario === 'claude-sdk'
   const model = {
     providerID:
+      (claudeStream ? 'anthropic' : undefined) ??
       { claude: 'anthropic', 'claude-agent': 'claude-agent', codex: 'openai' }[scenario] ??
       'opencode-go',
     id: scenario === 'claude-agent' ? 'opus' : 'local-test',
@@ -83,7 +97,15 @@ for (const scenario of selected) {
       if (url.pathname.endsWith('/quota/all')) {
         return Response.json({
           profiles: [
-            { id: 'demo', type: 'claude-max', isActive: true, windows: [], fetchedAt: Date.now() },
+            {
+              id: 'demo',
+              type: 'claude-max',
+              isActive: true,
+              windows: [],
+              fetchedAt: sdkOnly ? null : Date.now(),
+              error: sdkOnly ? 'rate_limited' : null,
+              stale: sdkOnly,
+            },
           ],
         })
       }
@@ -91,11 +113,76 @@ for (const scenario of selected) {
         return Response.json({
           profile: 'demo',
           buckets: [
-            { type: 'five_hour', status: 'rejected', resetsAt: until - 1000 },
-            { type: 'seven_day', status: 'rejected', resetsAt: until },
+            {
+              type: 'five_hour',
+              status: 'rejected',
+              resetsAt: until - 1000,
+              observedAt: Date.now(),
+            },
+            { type: 'seven_day', status: 'rejected', resetsAt: until, observedAt: Date.now() },
           ],
-          sources: { oauth: { fetchedAt: Date.now() } },
+          sources: { oauth: sdkOnly ? null : { fetchedAt: Date.now() }, sdk: { entryCount: 2 } },
         })
+      }
+      if (claudeStream && url.pathname.endsWith('/messages')) {
+        const input = await req.json()
+        const primary =
+          JSON.stringify(input.messages).includes('QUOTA_FIXTURE') &&
+          !JSON.stringify(input).includes('You name conversations')
+        const now = Date.now()
+        if (primary) {
+          until ||= now + 4000
+          hits.push(now)
+        }
+        const frames =
+          primary && now < until
+            ? [
+                {
+                  type: 'error',
+                  error: {
+                    type: 'rate_limit_error',
+                    message: 'Claude Max rate limit reached. Wait a moment and try again.',
+                  },
+                },
+              ]
+            : [
+                {
+                  type: 'message_start',
+                  message: {
+                    id: 'fixture',
+                    type: 'message',
+                    role: 'assistant',
+                    model: model.id,
+                    content: [],
+                    stop_reason: null,
+                    stop_sequence: null,
+                    usage: { input_tokens: 1, output_tokens: 0 },
+                  },
+                },
+                {
+                  type: 'content_block_start',
+                  index: 0,
+                  content_block: { type: 'text', text: '' },
+                },
+                {
+                  type: 'content_block_delta',
+                  index: 0,
+                  delta: { type: 'text_delta', text: 'DONE' },
+                },
+                { type: 'content_block_stop', index: 0 },
+                {
+                  type: 'message_delta',
+                  delta: { stop_reason: 'end_turn', stop_sequence: null },
+                  usage: { output_tokens: 1 },
+                },
+                { type: 'message_stop' },
+              ]
+        return new Response(
+          frames
+            .map((frame) => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`)
+            .join(''),
+          { headers: { 'content-type': 'text/event-stream' } },
+        )
       }
       if (!url.pathname.endsWith('/chat/completions')) {
         return new Response(null, { status: 404 })
@@ -214,7 +301,9 @@ for (const scenario of selected) {
             package:
               scenario === 'claude-agent'
                 ? 'aisdk:@opencode/claude-agent'
-                : '@opencode/ai/providers/openai-compatible',
+                : claudeStream
+                  ? '@opencode/ai/providers/anthropic'
+                  : '@opencode/ai/providers/openai-compatible',
             activation: 'enabled',
             settings: {
               apiKey: 'dummy',
@@ -260,6 +349,15 @@ for (const scenario of selected) {
     })
     await eventually(async () => (await turns()).length, 'first primary request')
     await sleep(350)
+    if (claudeStream) {
+      const hold = await eventually(
+        () => api('/api/rpc/wsb.hold/get', { input: { sessionID } }).catch(() => null),
+        'hold for Meridian SSE error',
+        2800,
+      )
+      assert.equal(hold.sessionID, sessionID)
+      assert.equal(hold.until, until)
+    }
     if (scenario === 'cancel' || scenario === 'manual') {
       await sleep(2000)
       await turns()

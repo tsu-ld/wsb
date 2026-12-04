@@ -219,18 +219,64 @@ describe('meridian.read', () => {
     expect(calls).toEqual(['/v1/usage/quota/all'])
   })
 
-  it('stale or failed quota reads are not a reset', async () => {
+  it('does not trust stale profile data when Meridian merged OAuth usage', async () => {
     for (const extra of [
       { stale: true },
       { error: 'rate_limited' },
       { fetchedAt: NOW - 16 * 60 * 1000 },
     ]) {
-      const { calls, fetch } = source({
+      const { fetch } = source({
         '/v1/usage/quota/all': () => Response.json(all([seat('work', extra)])),
+        '/v1/usage/quota': () =>
+          Response.json(quota('work', [bucket('five_hour', 'rejected', NOW + HOUR)])),
       })
       expect(await read(refusal(fetch))).toEqual({ kind: 'unknown', reason: 'seat data stale' })
-      expect(calls).toEqual(['/v1/usage/quota/all'])
     }
+  })
+
+  it('uses fresh SDK refusals when the OAuth usage endpoint is rate limited', async () => {
+    const { fetch } = source({
+      '/v1/usage/quota/all': () =>
+        Response.json(all([seat('work', { stale: true, error: 'rate_limited' })])),
+      '/v1/usage/quota': () =>
+        Response.json({
+          profile: 'work',
+          buckets: [
+            bucket('five_hour', 'rejected', NOW + HOUR),
+            bucket('seven_day', 'rejected', NOW + 2 * DAY),
+          ],
+          sources: { oauth: null, sdk: { entryCount: 2 } },
+        }),
+    })
+    expect(await read(refusal(fetch))).toEqual(until(NOW + 2 * DAY))
+  })
+
+  it('does not fall through to an earlier reset if an applicable SDK rejection is stale', async () => {
+    const { fetch } = source({
+      '/v1/usage/quota/all': () => Response.json(all([seat('work')])),
+      '/v1/usage/quota': () =>
+        Response.json({
+          profile: 'work',
+          buckets: [
+            bucket('five_hour', 'rejected', NOW + HOUR),
+            { ...bucket('seven_day', 'rejected', NOW + 2 * DAY), observedAt: NOW - 16 * 60 * 1000 },
+          ],
+          sources: { oauth: null, sdk: { entryCount: 2 } },
+        }),
+    })
+    expect((await read(refusal(fetch))).kind).toBe('unknown')
+  })
+
+  it('uses the explicitly routed subscription profile, not another active seat', async () => {
+    const { calls, fetch } = source({
+      '/v1/usage/quota/all': () =>
+        Response.json(all([seat('active'), seat('pinned', { isActive: false })])),
+      '/v1/usage/quota': () =>
+        Response.json(quota('pinned', [bucket('five_hour', 'rejected', NOW + HOUR)])),
+    })
+    expect(await read(refusal(fetch, { profile: 'pinned' }))).toEqual(until(NOW + HOUR))
+    expect(calls).toEqual(['/v1/usage/quota/all', '/v1/usage/quota?profile=pinned'])
+    expect((await read(refusal(fetch, { profile: 'missing' }))).kind).toBe('unknown')
   })
 
   it('a stale OAuth snapshot behind the quota route is not a reset', async () => {
@@ -252,7 +298,7 @@ describe('meridian.read', () => {
     })
     expect(await read(refusal(fetch))).toEqual({
       kind: 'unknown',
-      reason: 'quota without oauth snapshot',
+      reason: 'quota without fresh SDK readings',
     })
   })
 

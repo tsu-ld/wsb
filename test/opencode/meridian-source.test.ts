@@ -88,6 +88,52 @@ describe('meridianSource', () => {
     expect(calls).toEqual([])
   })
 
+  it('uses the typed stream error after headers without reading the stream itself', async () => {
+    const { calls, fetch } = recording()
+    const http = refused({
+      response: new Response('opaque stream', {
+        headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+      }),
+    })
+    const deferred = await meridianSource(fetch).atResponse(http, NOW)
+    if (deferred.kind !== 'deferred') {
+      throw new Error('expected deferred stream handling')
+    }
+    expect(http.response.bodyUsed).toBe(false)
+    expect(calls).toEqual([])
+    expect(
+      (
+        await deferred.read(
+          {
+            type: 'provider.rate-limit',
+            status: 200,
+            message: 'transient throttle',
+            response: {
+              body: JSON.stringify({
+                type: 'error',
+                error: { type: 'rate_limit_error', message: 'Slow down' },
+              }),
+            },
+          },
+          NOW,
+        )
+      ).kind,
+    ).toBe('other')
+    expect(calls).toEqual([])
+    expect(
+      await deferred.read(
+        {
+          type: 'provider.rate-limit',
+          status: 200,
+          message: 'quota',
+          response: { body: JSON.stringify(await refused().response.json()) },
+        },
+        NOW,
+      ),
+    ).toEqual({ kind: 'until', until: NOW + HOUR })
+    expect(http.response.bodyUsed).toBe(false)
+  })
+
   it('a 429 retry without an observed response is unknown', () => {
     expect(
       meridianSource(recording().fetch).atError({ error: { status: 429 } }, undefined, NOW),

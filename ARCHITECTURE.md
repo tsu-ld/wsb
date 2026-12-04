@@ -51,7 +51,7 @@ A source adapts one host provider ID to those arguments. Its two stages exist be
 
 ```ts
 interface Source {
-  atResponse?(event: SessionHttpResponse, now: number): Promise<Reading>
+  atResponse?(event: SessionHttpResponse, now: number): Promise<ResponseReading>
   atError(
     event: SessionRetry,
     earlier: Reading | undefined,
@@ -60,7 +60,7 @@ interface Source {
 }
 ```
 
-`atResponse` reads request headers and a clone of the response body. `atError` has no URL or headers. `earlier` is the response-stage reading for the same agent, provider, model and variant. The lifecycle ignores non-primary responses, replaces the observation on a primary response, clears it on a prompt or interrupt, and consumes it once on retry. A source uses it only when it is a plausible `until`; otherwise it returns its own reading. The ChatGPT source alone decodes OpenCode's OAuth credential shape and obtains credentials only inside `atError`. Missing error fields are empty; a thrown source error becomes `other: threw <name>`.
+`atResponse` reads request headers and a clone of the response body. `atError` has no URL or headers. `earlier` is the response-stage reading for the same agent, provider, model and variant. The lifecycle ignores non-primary responses, replaces the observation on a primary response, clears it on a prompt or interrupt, and consumes it once on retry. A response may also return a deferred reader. Meridian uses it for an HTTP 200 event stream: OpenCode supplies the decoded refusal to the retry hook, so the response hook doesn't consume the stream or look up quota for successful calls. Meridian can use freshly observed SDK-only rejection windows when the OAuth usage snapshot is unavailable; stale or mismatched quota never creates a hold. The ChatGPT source alone decodes OpenCode's OAuth credential shape and obtains credentials only inside `atError`. Missing error fields are empty; a thrown source error becomes `other: threw <name>`.
 
 ## Lifecycle rules
 

@@ -9,7 +9,7 @@ import type { Reading } from '../deadline.ts'
 import type { ConnectionAPI } from './sources/chatgpt.ts'
 import type { Route } from './hold.ts'
 import type { Reason } from './rpc.ts'
-import type { Source } from './sources/index.ts'
+import type { ResponseReading, Source } from './sources/index.ts'
 import type { Plugin } from '@opencode/plugin'
 
 export const MAX_SLEEP_MS = 2_147_483_647
@@ -39,7 +39,7 @@ export async function setup(
   const hostOwned = new Set<string>()
   const listening = { value: true }
   const sleepers = new Map<string, number>()
-  const observations = new Map<string, Route & Readonly<{ reading: Reading }>>()
+  const observations = new Map<string, Route & Readonly<{ reading: ResponseReading }>>()
   const epochs = new Map<string, number>()
   const wakes = new Map<string, PromiseWithResolvers<void>>()
   const reasons = new Map<string, Reason>()
@@ -172,7 +172,11 @@ export async function setup(
     const started = epoch(sessionID)
     const earlier = observed && sameRoute(observed, event) ? observed.reading : undefined
     const reading = await Promise.resolve()
-      .then(() => source.atError(event, earlier, Date.now()))
+      .then(() =>
+        earlier?.kind === 'deferred'
+          ? earlier.read(event.error, Date.now())
+          : source.atError(event, earlier, Date.now()),
+      )
       .catch(threw)
     if (!current(sessionID, started)) {
       return
