@@ -9,6 +9,7 @@ export type MeridianRefusal = Readonly<{
   origin: string
   key: string | null
   modelID: string
+  profile?: string | null
   status: number | undefined
   body: unknown
   fetch: Fetch
@@ -140,6 +141,7 @@ export async function read({
   origin,
   key,
   modelID,
+  profile,
   status,
   body,
   fetch,
@@ -163,25 +165,24 @@ export async function read({
     const seat = record(entry)
     return seat && isClaudeSeat(entry, entries.length) ? [seat] : []
   })
-  const [seat] = seats
+  const candidates =
+    profile === null || profile === undefined
+      ? seats
+      : seats.filter((seat) => seat['id'] === profile)
+  const [seat] = candidates
   if (!seat) {
     return unknown('no subscription seat')
   }
-  if (seats.length !== 1) {
+  if (candidates.length !== 1) {
     return unknown('several subscription seats')
   }
-  if (seat['isActive'] !== true) {
+  if (!profile && seat['isActive'] !== true) {
     return unknown('seat not active')
   }
-  if (
-    seat['stale'] === true ||
-    (seat['error'] !== null && seat['error'] !== undefined) ||
-    !Array.isArray(seat['windows']) ||
-    !fresh(seat['fetchedAt'], now)
-  ) {
-    return unknown('seat data stale')
+  const id = text(seat['id'])
+  if (!id) {
+    return unknown('invalid subscription seat')
   }
-  const id = text(seat['id']) ?? ''
 
   const quota = await getJSON(
     fetch,
@@ -195,12 +196,29 @@ export async function read({
     return unknown('quota for another seat')
   }
   const buckets = quota['buckets']
-  const oauth = record(record(quota['sources'])?.['oauth'])
-  if (!Array.isArray(buckets) || !oauth) {
-    return unknown('quota without oauth snapshot')
+  const sources = record(quota['sources'])
+  if (!Array.isArray(buckets) || !sources) {
+    return unknown('quota without sources')
   }
-  if (!fresh(oauth['fetchedAt'], now)) {
-    return unknown('quota snapshot stale')
+  const oauth = record(sources['oauth'])
+  const sdkOnly = sources['oauth'] === null
+  if (sdkOnly) {
+    const count = int(record(sources['sdk'])?.['entryCount'])
+    if (!count || count !== buckets.length) {
+      return unknown('quota without fresh SDK readings')
+    }
+  } else {
+    if (
+      seat['stale'] === true ||
+      (seat['error'] !== null && seat['error'] !== undefined) ||
+      !Array.isArray(seat['windows']) ||
+      !fresh(seat['fetchedAt'], now)
+    ) {
+      return unknown('seat data stale')
+    }
+    if (!oauth || !fresh(oauth['fetchedAt'], now)) {
+      return unknown('quota snapshot stale')
+    }
   }
 
   const applicable = windowsFor(modelID)
@@ -209,7 +227,7 @@ export async function read({
     return bucket &&
       bucket['status'] === 'rejected' &&
       applicable.includes(text(bucket['type']) ?? '')
-      ? [bucket['resetsAt']]
+      ? [!sdkOnly || fresh(bucket['observedAt'], now) ? bucket['resetsAt'] : undefined]
       : []
   })
   if (resets.length === 0) {

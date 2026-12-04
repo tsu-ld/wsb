@@ -26,6 +26,22 @@ describe('claudeMessage.read', () => {
     ).toEqual({ kind: 'until', until: RESET })
   })
 
+  it('accepts an OpenCode display reset only with an explicit UTC offset', () => {
+    const text = "You've hit your 5-hour limit. Resets at "
+    expect(read(text + '11/24/2026, 4:30:00 PM GMT-3.', NOW)).toEqual({
+      kind: 'until',
+      until: RESET,
+    })
+    expect(read(text + '11/24/2026, 7:30:00 PM UTC.', NOW)).toEqual({ kind: 'until', until: RESET })
+    expect(read(text + '11/25/2026, 1:00:00 AM GMT+5:30.', NOW)).toEqual({
+      kind: 'until',
+      until: RESET,
+    })
+    noDeadline(text + '11/24/2026, 4:30:00 PM CST.', 'unknown')
+    noDeadline(text + '11/24/2026, 4:30:00 PM.', 'unknown')
+    noDeadline(text + '11/31/2026, 4:30:00 PM GMT-3.', 'unknown')
+  })
+
   it('a limit without a reset time, an elapsed reset or an unrelated error leaves the host decision alone', () => {
     noDeadline("You've hit your 5-hour limit", 'unknown')
     noDeadline(real.replace('19:30', '16:30'), 'unknown')
